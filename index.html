@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MotorGuard Open-Source | Tri-Modal Induction Motor Diagnostics</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    body { background-color: #0b1120; color: #e2e8f0; font-family: 'Inter', system-ui, sans-serif; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 0.75rem; }
+  </style>
+</head>
+<body class="p-4 md:p-6 min-h-screen flex flex-col gap-4">
+
+  <!-- TOP HEADER & CONNECTION BAR -->
+  <header class="card p-4 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white text-xl">⚡</div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-lg font-bold text-white">MotorGuard Open-Source</h1>
+          <span class="text-xs px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800">EDGE-TO-CLOUD</span>
+        </div>
+        <p class="text-xs text-slate-400">Tri-Modal MCSA + Vibration Kurtosis + Thermal Fusion</p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+      <input id="topicInput" type="text" value="motorguard/hn_motor_01/telemetry"
+        class="bg-slate-900 border border-slate-700 text-xs text-slate-200 px-3 py-2 rounded-lg w-64 focus:outline-none focus:border-blue-500"
+        placeholder="MQTT Topic Name" />
+      <button onclick="connectMQTT()"
+        class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+        Connect Live
+      </button>
+      <button id="simBtn" onclick="toggleSim()"
+        class="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-semibold px-3 py-2 rounded-lg transition">
+        Sim Mode: OFF
+      </button>
+      <span id="statusBadge"
+        class="text-xs font-semibold px-3 py-2 rounded-lg bg-red-950 text-red-300 border border-red-800">
+        ● DISCONNECTED
+      </span>
+    </div>
+  </header>
+
+  <!-- 4-WINDOW DIAGNOSTIC GRID -->
+  <main class="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1">
+
+    <!-- WINDOW 1: ELECTRICAL MCSA SPECTRUM -->
+    <section class="card p-4 flex flex-col justify-between">
+      <div class="flex justify-between items-center mb-2">
+        <div>
+          <h2 class="text-sm font-bold text-blue-400 uppercase tracking-wider">1. Electrical MCSA Spectrum (FFT)</h2>
+          <p class="text-xs text-slate-400">50 Hz Fundamental & Rotor Bar Sidebands</p>
+        </div>
+        <div class="text-right">
+          <div class="text-xs text-slate-400">Phase Current / BRB</div>
+          <div class="text-sm font-bold text-white"><span id="currVal">0.00</span> A | <span id="brbVal">-55.0</span> dB</div>
+        </div>
+      </div>
+      <div class="h-56"><canvas id="fftChart"></canvas></div>
+    </section>
+
+    <!-- WINDOW 2: MECHANICAL VIBRATION & KURTOSIS -->
+    <section class="card p-4 flex flex-col justify-between">
+      <div class="flex justify-between items-center mb-2">
+        <div>
+          <h2 class="text-sm font-bold text-emerald-400 uppercase tracking-wider">2. Mechanical Vibration (Kurtosis)</h2>
+          <p class="text-xs text-slate-400">ADXL345 High-Frequency Bearing Shockwaves</p>
+        </div>
+        <div class="text-right">
+          <div class="text-xs text-slate-400">RMS / Kurtosis</div>
+          <div class="text-sm font-bold text-white"><span id="vibVal">0.00</span> m/s² | <span id="kurtVal">3.00</span></div>
+        </div>
+      </div>
+      <div class="h-56"><canvas id="vibChart"></canvas></div>
+    </section>
+
+    <!-- WINDOW 3: THERMAL DYNAMICS -->
+    <section class="card p-4 flex flex-col justify-between">
+      <div class="flex justify-between items-center mb-2">
+        <div>
+          <h2 class="text-sm font-bold text-rose-400 uppercase tracking-wider">3. Thermal Drift Dynamics</h2>
+          <p class="text-xs text-slate-400">DS18B20 Stator / Bearing Housing Temperature</p>
+        </div>
+        <div class="text-right">
+          <div class="text-xs text-slate-400">Live Stator Temp</div>
+          <div class="text-sm font-bold text-white"><span id="tempVal">28.0</span> °C</div>
+        </div>
+      </div>
+      <div class="h-52"><canvas id="tempChart"></canvas></div>
+    </section>
+
+    <!-- WINDOW 4: MULTI-MODAL FAULT DECISION ENGINE -->
+    <section class="card p-4 flex flex-col justify-between">
+      <div class="flex justify-between items-start mb-3">
+        <div>
+          <h2 class="text-sm font-bold text-purple-400 uppercase tracking-wider">4. Multi-Modal Fault Decision Engine</h2>
+          <p class="text-xs text-slate-400">Tri-Modal Sensor Fusion Health Assessment</p>
+        </div>
+        <div class="text-right">
+          <div class="text-xs text-slate-400">Asset Health</div>
+          <div id="healthScore" class="text-2xl font-extrabold text-emerald-400">100%</div>
+        </div>
+      </div>
+
+      <div id="faultBanner" class="p-3 rounded-lg bg-emerald-950/60 border border-emerald-800 text-emerald-300 text-xs font-semibold mb-3">
+        STATUS: NOMINAL — All electrical, mechanical, and thermal signatures within healthy thresholds.
+      </div>
+
+      <div class="bg-slate-950 border border-slate-800 rounded-lg p-3 h-36 overflow-y-auto font-mono text-xs text-slate-300 space-y-1" id="logConsole">
+        <div>[SYSTEM] Open-source dashboard ready. Click "Connect Live" or enable "Sim Mode".</div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    // ---------- CHARTS SETUP ----------
+    const fftLabels = Array.from({length: 51}, (_, i) => `${i * 2}Hz`);
+    const fftChart = new Chart(document.getElementById('fftChart'), {
+      type: 'line',
+      data: {
+        labels: fftLabels,
+        datasets: [{
+          label: 'Magnitude (dB)',
+          data: Array(51).fill(-65),
+          borderColor: '#38bdf8',
+          backgroundColor: 'rgba(56, 189, 248, 0.15)',
+          borderWidth: 2,
+          fill: true,
+          pointRadius: 0
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+          y: { min: -75, max: 5, grid: { color: '#1f2937' }, ticks: { color: '#94a3b8' } },
+          x: { grid: { display: false }, ticks: { color: '#94a3b8', maxTicksLimit: 12 } }
+        },
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    const vibChart = new Chart(document.getElementById('vibChart'), {
+      type: 'line',
+      data: {
+        labels: Array.from({length: 40}, (_, i) => i),
+        datasets: [{
+          label: 'Acceleration (m/s²)',
+          data: Array(40).fill(0),
+          borderColor: '#34d399',
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.3
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+          y: { min: -10, max: 10, grid: { color: '#1f2937' }, ticks: { color: '#94a3b8' } },
+          x: { display: false }
+        },
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    const tempChart = new Chart(document.getElementById('tempChart'), {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Temp (°C)',
+          data: [],
+          borderColor: '#fb7185',
+          backgroundColor: 'rgba(251, 113, 133, 0.15)',
+          borderWidth: 2,
+          fill: true,
+          tension: 0.3
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+          y: { min: 20, max: 100, grid: { color: '#1f2937' }, ticks: { color: '#94a3b8' } },
+          x: { grid: { display: false }, ticks: { color: '#94a3b8' } }
+        },
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    // ---------- TELEMETRY PROCESSOR ----------
+    function updateDashboard(data) {
+      document.getElementById('currVal').textContent = data.fund_amp.toFixed(2);
+      document.getElementById('brbVal').textContent = data.brb_ratio.toFixed(1);
+      document.getElementById('vibVal').textContent = data.vib_rms.toFixed(2);
+      document.getElementById('kurtVal').textContent = data.kurtosis.toFixed(2);
+      document.getElementById('tempVal').textContent = data.temp.toFixed(1);
+
+      if (data.fft_bins) {
+        fftChart.data.datasets[0].data = data.fft_bins;
+        fftChart.update();
+      }
+      if (data.vib_wave) {
+        vibChart.data.datasets[0].data = data.vib_wave;
+        vibChart.update();
+      }
+
+      const now = new Date().toLocaleTimeString();
+      tempChart.data.labels.push(now);
+      tempChart.data.datasets[0].data.push(data.temp);
+      if (tempChart.data.labels.length > 15) {
+        tempChart.data.labels.shift();
+        tempChart.data.datasets[0].data.shift();
+      }
+      tempChart.update();
+
+      // Multi-Modal Fault Decision Logic
+      let health = 100;
+      let faults = [];
+
+      if (data.brb_ratio > -38.0) { health -= 35; faults.push("Broken Rotor Bar Sideband Anomaly"); }
+      if (data.kurtosis > 4.5 || data.vib_rms > 4.5) { health -= 35; faults.push("Bearing Raceway Impact / Misalignment"); }
+      if (data.temp > 75.0) { health -= 30; faults.push("Stator Thermal Overload (>75°C)"); }
+      health = Math.max(0, health);
+
+      const scoreEl = document.getElementById('healthScore');
+      const bannerEl = document.getElementById('faultBanner');
+      scoreEl.textContent = health + "%";
+
+      if (faults.length === 0) {
+        scoreEl.className = "text-2xl font-extrabold text-emerald-400";
+        bannerEl.className = "p-3 rounded-lg bg-emerald-950/60 border border-emerald-800 text-emerald-300 text-xs font-semibold mb-3";
+        bannerEl.textContent = "STATUS: NOMINAL — All electrical, mechanical, and thermal signatures within healthy thresholds.";
+      } else {
+        scoreEl.className = "text-2xl font-extrabold text-rose-400";
+        bannerEl.className = "p-3 rounded-lg bg-rose-950/70 border border-rose-700 text-rose-200 text-xs font-semibold mb-3";
+        bannerEl.textContent = "FAULT DETECTED: " + faults.join(" + ");
+      }
+
+      const log = document.getElementById('logConsole');
+      const line = document.createElement('div');
+      line.textContent = `[${now}] I=${data.fund_amp.toFixed(2)}A | BRB=${data.brb_ratio.toFixed(1)}dB | Kurt=${data.kurtosis.toFixed(2)} | Temp=${data.temp.toFixed(1)}°C`;
+      log.prepend(line);
+      if (log.children.length > 25) log.removeChild(log.lastChild);
+    }
+
+    // ---------- PUBLIC SECURE WEBSOCKET MQTT CONNECTION ----------
+    let client = null;
+    function connectMQTT() {
+      if (simTimer) toggleSim();
+      const topic = document.getElementById('topicInput').value.trim();
+      const badge = document.getElementById('statusBadge');
+      badge.textContent = "● CONNECTING...";
+      badge.className = "text-xs font-semibold px-3 py-2 rounded-lg bg-amber-950 text-amber-300 border border-amber-800";
+
+      if (client) client.end();
+      client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
+
+      client.on('connect', () => {
+        badge.textContent = "● ESP32 LIVE (CLOUD)";
+        badge.className = "text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-800";
+        client.subscribe(topic);
+      });
+
+      client.on('message', (_, message) => {
+        try {
+          const payload = JSON.parse(message.toString());
+          updateDashboard(payload);
+        } catch (e) { console.error("Invalid JSON frame", e); }
+      });
+
+      client.on('error', () => {
+        badge.textContent = "● CONNECTION ERROR";
+        badge.className = "text-xs font-semibold px-3 py-2 rounded-lg bg-red-950 text-red-300 border border-red-800";
+      });
+    }
+
+    // ---------- BUILT-IN SIMULATION MODE ----------
+    let simTimer = null;
+    function toggleSim() {
+      const btn = document.getElementById('simBtn');
+      const badge = document.getElementById('statusBadge');
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+        btn.textContent = "Sim Mode: OFF";
+        badge.textContent = "● DISCONNECTED";
+        badge.className = "text-xs font-semibold px-3 py-2 rounded-lg bg-red-950 text-red-300 border border-red-800";
+        return;
+      }
+      btn.textContent = "Sim Mode: ON";
+      badge.textContent = "● SIMULATION LIVE";
+      badge.className = "text-xs font-semibold px-3 py-2 rounded-lg bg-amber-950 text-amber-300 border border-amber-800";
+
+      simTimer = setInterval(() => {
+        const bins = Array.from({length: 51}, (_, i) => {
+          const f = i * 2;
+          if (f === 50) return -2 + Math.random();
+          if (f === 46 || f === 54) return -52 + Math.random() * 3;
+          return -65 + Math.random() * 4;
+        });
+        const wave = Array.from({length: 40}, (_, i) => Math.sin(i * 0.5) * 1.4 + (Math.random() - 0.5));
+        updateDashboard({
+          fund_amp: 4.85 + Math.random() * 0.2,
+          brb_ratio: -51.5 + Math.random() * 2,
+          vib_rms: 1.45 + Math.random() * 0.2,
+          kurtosis: 2.95 + Math.random() * 0.2,
+          temp: 44.2 + Math.random() * 0.6,
+          fft_bins: bins,
+          vib_wave: wave
+        });
+      }, 1000);
+    }
+
+    // Auto-connect on load
+    window.addEventListener('load', connectMQTT);
+  </script>
+</body>
+</html>
